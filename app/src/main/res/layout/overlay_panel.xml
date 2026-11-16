@@ -255,6 +255,34 @@
                 android:textColor="@color/md_on_surface"
                 android:textSize="11sp" />
             <Button
+                android:id="@+id/btn_type_wordbank"
+                android:layout_width="88dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_overlay_btn_md"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="选词填空"
+                android:textAllCaps="false"
+                android:textColor="@color/md_on_surface"
+                android:textSize="11sp" />
+            <Button
+                android:id="@+id/btn_type_sentencefill"
+                android:layout_width="88dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_overlay_btn_md"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="句子填空"
+                android:textAllCaps="false"
+                android:textColor="@color/md_on_surface"
+                android:textSize="11sp" />
+            <Button
                 android:id="@+id/btn_type_clipboard"
                 android:layout_width="88dp"
                 android:layout_height="32dp"
@@ -644,42 +672,46 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/btn_edit_cancel"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_overlay_btn_md"
-                        android:minHeight="28dp"
-                        android:paddingTop="2dp"
-                        android:paddingBottom="2dp"
-                        android:text="取消"
-                        android:textAllCaps="false"
-                        android:textColor="@color/md_on_surface"
-                        android:textSize="11sp" />
-
-                    <Button
-                        android:id="@+id/btn_edit_confirm"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_overlay_btn_md"
-                        android:minHeight="28dp"
-                        android:paddingTop="2dp"
-                        android:paddingBottom="2dp"
-                        android:text="确认并解题"
-                        android:textAllCaps="false"
-                        android:textColor="@color/md_on_surface"
-                        android:textSize="11sp" />
-                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </com.example.answerhelper.auto.MaxHeightScrollView>
+    <LinearLayout
+android:id="@+id/edit_footer"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+android:layout_marginTop="6dp"
+android:visibility="gone"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_edit_cancel"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@drawable/bg_overlay_btn_md"
+                android:minHeight="28dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="取消"
+                android:textAllCaps="false"
+                android:textColor="@color/md_on_surface"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_edit_confirm"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_overlay_btn_md"
+                android:minHeight="28dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="确认并解题"
+                android:textAllCaps="false"
+                android:textColor="@color/md_on_surface"
+                android:textSize="11sp" />
+        </LinearLayout>
+
 </LinearLayout>

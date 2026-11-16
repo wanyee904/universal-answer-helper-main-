@@ -33,6 +33,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchKindTranslate: SwitchMaterial
     private lateinit var switchClozeUnique: SwitchMaterial
     private lateinit var switchKindClipboard: SwitchMaterial
+    private lateinit var switchKindWordBank: SwitchMaterial
+    private lateinit var switchWordBankUnique: SwitchMaterial
+    private lateinit var switchKindSentenceFill: SwitchMaterial
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,9 +56,15 @@ class MainActivity : AppCompatActivity() {
         switchKindTranslate = findViewById(R.id.switch_kind_translate)
         switchClozeUnique = findViewById(R.id.switch_cloze_unique)
         switchKindClipboard = findViewById(R.id.switch_kind_clipboard)
+        switchKindWordBank = findViewById(R.id.switch_kind_wordbank)
+        switchWordBankUnique = findViewById(R.id.switch_wordbank_unique)
+        switchKindSentenceFill = findViewById(R.id.switch_kind_sentencefill)
 
         switchKindCloze.setOnCheckedChangeListener { _, checked ->
             switchClozeUnique.visibility = if (checked) View.VISIBLE else View.GONE
+        }
+        switchKindWordBank.setOnCheckedChangeListener { _, checked ->
+            switchWordBankUnique.visibility = if (checked) View.VISIBLE else View.GONE
         }
 
         findViewById<Button>(R.id.btn_overlay).setOnClickListener {
@@ -147,6 +156,9 @@ class MainActivity : AppCompatActivity() {
         Prefs.setBool(this, "kind_translate", switchKindTranslate.isChecked)
         Prefs.setBool(this, "cloze_unique", switchClozeUnique.isChecked)
         Prefs.setBool(this, "kind_clipboard", switchKindClipboard.isChecked)
+        Prefs.setBool(this, "kind_wordbank", switchKindWordBank.isChecked)
+        Prefs.setBool(this, "wordbank_unique", switchWordBankUnique.isChecked)
+        Prefs.setBool(this, "kind_sentencefill", switchKindSentenceFill.isChecked)
     }
 
     private fun loadPrefs() {
@@ -164,6 +176,10 @@ class MainActivity : AppCompatActivity() {
         switchKindTranslate.isChecked = Prefs.getBool(this, "kind_translate", true)
         switchClozeUnique.isChecked = Prefs.getBool(this, "cloze_unique", true)
         switchKindClipboard.isChecked = Prefs.getBool(this, "kind_clipboard", true)
+        switchKindWordBank.isChecked = Prefs.getBool(this, "kind_wordbank", true)
+        switchWordBankUnique.isChecked = Prefs.getBool(this, "wordbank_unique", true)
+        switchKindSentenceFill.isChecked = Prefs.getBool(this, "kind_sentencefill", true)
+        switchWordBankUnique.visibility = if (switchKindWordBank.isChecked) View.VISIBLE else View.GONE
         switchClozeUnique.visibility = if (switchKindCloze.isChecked) View.VISIBLE else View.GONE
     }
 }

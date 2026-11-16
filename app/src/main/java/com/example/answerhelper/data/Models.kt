@@ -8,7 +8,9 @@ enum class QuestionKind(val label: String) {
     JUDGE("判断题"),
     ESSAY("大题"),
     TRANSLATE("翻译"),
-    CLOZE("完型填空")
+    CLOZE("完型填空"),
+    WORD_BANK("选词填空"),
+    SENTENCE_FILL("句子填空")
 }
 
 /** 一个选项及其对应的屏幕节点（用于直接点击） */

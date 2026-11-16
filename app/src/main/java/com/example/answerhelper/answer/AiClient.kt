@@ -69,8 +69,24 @@ object AiClient {
                 } else {
                     "同一个词可以重复使用，答案中允许出现重复字母。"
                 }
-                "你是答题助手。这是一道完型填空（选词填空）：文章里有若干编号的空（1、2、3…），词库为 A)… 形式。$uniqueRule 请为每个空选出最合适的词。只返回JSON，不要其他文字。格式：{\"answer\":\"1=C,2=A,3=B\",\"reason\":\"简短理由\"}" to
+                "你是答题助手。这是一道完型填空：文章里有若干编号的空（1、2、3…），词库为 A)… 形式。$uniqueRule 请为每个空选出最合适的词。只返回JSON，不要其他文字。格式：{\"answer\":\"1=C,2=A,3=B\",\"reason\":\"简短理由\"}" to
                     "文章：\n${question.stem}\n\n词库：\n$bank"
+            }
+            QuestionKind.WORD_BANK -> {
+                val bank = question.options.joinToString(" 　") { it.text }
+                val uniqueRule = if (Prefs.getBool(ctx, "wordbank_unique", true)) {
+                    "词库中每个词（按原形计）最多使用一次。"
+                } else {
+                    "同一个词可以重复使用。"
+                }
+                "你是答题助手。这是一道选词填空：词库给出一组词或短语，句子中有若干编号的空，需要为每个空填一个合适的词。$uniqueRule 重要：\n1. 词库中的词**可能有多余**，不是每个词都必须用到，空的数量少于词的数量是正常的；\n2. 填入时要**根据句子的时态、语态、单复数、词性等改变词形**（例如 crush→crushed、accompany→accompanied、inevitable→inevitably），必要时也可加冠词/介词；\n3. 每个空只填一次，答案按空号顺序给出。只返回JSON，不要其他文字。格式：{\"answer\":\"1=word\\n2=word\\n3=word\",\"reason\":\"简短理由\"}" to
+                    "题目说明：${question.subQuestion}\n词库（可能有剩余）：${bank}\n句子：\n${question.stem}"
+            }
+            QuestionKind.SENTENCE_FILL -> {
+                val patterns = question.options.joinToString("\n") { it.text }
+                val patternPart = if (patterns.isBlank()) "" else "可用句型：\n$patterns\n"
+                "你是答题助手。这是一道句子填空：给了中文意思和对应的英文句子（句中有下划线空），需要按中文意思把英文句子补全。\n${patternPart}要求：\n1. 若提供了句型，尽量使用给定句型；\n2. 补全后的英文句子语法正确、符合英语习惯；\n3. 句子可能有多个空，需全部填上。只返回JSON，不要其他文字。格式：{\"answer\":\"1=完整英文句子\\n2=完整英文句子\",\"reason\":\"简短理由\"}（每个编号单独一行，句子里的逗号照常保留）" to
+                    "题目说明：${question.subQuestion}\n$patternPart\n题目：\n${question.stem}"
             }
         }
 
@@ -221,6 +237,14 @@ object AiClient {
                     else Answer("", text = raw, reason = reason, confidence = 0.95f, source = "AI翻译")
                 }
                 QuestionKind.CLOZE -> {
+                    if (raw.isBlank()) null
+                    else Answer(raw, text = raw, reason = reason, confidence = 0.9f, source = "AI")
+                }
+                QuestionKind.WORD_BANK -> {
+                    if (raw.isBlank()) null
+                    else Answer(raw, text = raw, reason = reason, confidence = 0.9f, source = "AI")
+                }
+                QuestionKind.SENTENCE_FILL -> {
                     if (raw.isBlank()) null
                     else Answer(raw, text = raw, reason = reason, confidence = 0.9f, source = "AI")
                 }

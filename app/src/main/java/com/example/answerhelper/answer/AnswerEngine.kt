@@ -37,7 +37,9 @@ object AnswerEngine {
 
         if (question.kind == QuestionKind.ESSAY ||
             question.kind == QuestionKind.TRANSLATE ||
-            question.kind == QuestionKind.CLOZE
+            question.kind == QuestionKind.CLOZE ||
+            question.kind == QuestionKind.WORD_BANK ||
+            question.kind == QuestionKind.SENTENCE_FILL
         ) {
             val a = AiClient.ask(ctx, question)
             if (a != null) cache[key] = a

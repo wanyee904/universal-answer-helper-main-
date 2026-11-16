@@ -28,6 +28,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -89,6 +90,7 @@ class AutoAnswerService : AccessibilityService() {
     private var lastTitle = ""
     private var lastSeenAt = 0L
     private var lastQuestion: Question? = null
+    private var lastAnswer: Answer? = null
     private var currentKind = QuestionKind.CHOICE
     private val detectedQuestions = mutableListOf<Question>()
     private var currentIndex = 0
@@ -110,6 +112,14 @@ class AutoAnswerService : AccessibilityService() {
     private var btnTypeTranslate: Button? = null
     private var btnTypeCloze: Button? = null
     private var btnTypeClipboard: Button? = null
+    private var btnTypeWordBank: Button? = null
+    private var btnTypeSentenceFill: Button? = null
+    private var editFooter: View? = null
+    private var panelHeightPx = 0
+    private var editBarView: View? = null
+    private var clozeAnchorY = -1
+    private var wordBankAnchorY = -1
+    private var sentenceFillAnchorY = -1
     private var choiceModeRow: LinearLayout? = null
     private var btnChoiceSingle: Button? = null
     private var btnChoiceMulti: Button? = null
@@ -182,6 +192,22 @@ class AutoAnswerService : AccessibilityService() {
 
     private fun readCooldownMs(): Long =
         (Prefs.get(this, "read_cooldown", "5").toIntOrNull() ?: 5).coerceIn(2, 120) * 1000L
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val hadOverlay = overlayView != null
+        if (!hadOverlay) return
+        val wasCollapsed = collapsed
+        removeOverlay()
+        showOverlay()
+        setEditUi(false)
+        setCollapsed(wasCollapsed)
+        updateOverlay(
+            lastTitle.ifBlank { "已启动，切换到答题页面自动识别" },
+            lastQuestion,
+            lastAnswer
+        )
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -411,7 +437,20 @@ class AutoAnswerService : AccessibilityService() {
         if (items.isEmpty() && currentKind != QuestionKind.TRANSLATE) return emptyList()
         val raw = items.joinToString("\n") { it.text }
 
-        parseCloze(items, raw)?.let { return listOf(it) }
+        // 完型/选词/句子填空属于整块题型：无条件识别，再按开关过滤；
+        // 只要命中就不回退到通用选择题解析，避免“关了还照样搜出来”
+        val specialBlocks = mutableListOf<Pair<Question, Int>>()
+        parseCloze(items, raw)?.let { specialBlocks.add(it to clozeAnchorY) }
+        parseWordBank(items, raw)?.let { specialBlocks.add(it to wordBankAnchorY) }
+        parseSentenceFill(items, raw)?.let { specialBlocks.add(it to sentenceFillAnchorY) }
+        val specialEnabled = specialBlocks.filter { isKindEnabled(it.first.kind) }
+        if (specialEnabled.isNotEmpty()) {
+            return specialEnabled
+                .sortedBy { if (it.second < 0) Int.MAX_VALUE else it.second }
+                .map { it.first }
+        }
+        // 特殊题型全部关闭：通用解析照跑，但把这些块的内容剔除掉
+        val blockedStems = specialBlocks.map { it.first.stem }
 
         if (currentKind == QuestionKind.TRANSLATE && isKindEnabled(QuestionKind.TRANSLATE)) {
             // 整页识别：无长度上限、保留排版，段落快照交给整篇翻译（块级缓存挂在管线上）
@@ -484,6 +523,7 @@ class AutoAnswerService : AccessibilityService() {
             // 清理题干前缀，如 "1.[单选题] " → ""
             val stem = stemRaw.replace(Regex("^\\d+\\s*[.、]?\\s*\\[[^]]*]\\s*"), "").trim()
             if (stem.length < 2) return@mapNotNull null
+            val anchor = items.getOrNull(g.stemIdx)?.bounds?.centerY() ?: -1
             if (isJudge(g.options)) {
                 Question(
                     QuestionKind.JUDGE, stem = stem,
@@ -492,19 +532,45 @@ class AutoAnswerService : AccessibilityService() {
                         OptionBox("B", "否", g.options[1].centerX, g.options[1].centerY, Rect(), g.options[1].node)
                     ),
                     rawText = raw
-                )
+                ) to anchor
             } else {
-                Question(QuestionKind.CHOICE, stem = stem, options = g.options, rawText = raw)
+                Question(QuestionKind.CHOICE, stem = stem, options = g.options, rawText = raw) to anchor
             }
+        }.filter { b ->
+            val stemText = b.first.stem
+            // 带下划线的是填空题句子，不是选择题；噪声块也一并丢掉
+            !Regex("_{2,}").containsMatchIn(stemText) && !isNoiseStem(stemText)
         }
-        if (blocks.isNotEmpty()) return blocks
-        // 页面没有暴露选项标号时，按“题干 + 连续短文本”兜底推断
-        return inferFromTexts(items, raw)
+        // 剔除属于「已关闭的特殊题型」的块，保留同页其它已开启题型
+        val keptBlocks = blocks.filter { b ->
+            blockedStems.none { s -> s.isNotBlank() && s.contains(b.first.stem.take(40)) }
+        }
+        if (keptBlocks.isNotEmpty()) {
+            // 按页面自上而下排序；锚点未知的排最后
+            return keptBlocks
+                .sortedBy { if (it.second < 0) Int.MAX_VALUE else it.second }
+                .map { it.first }
+        }
+        // 页面没有暴露选项标号时，按“题干 + 连续短文本”兜底推断；
+        // 兜底结果同样要过滤填空句与噪声，避免把关闭题型的残留当成选择题
+        return inferFromTexts(items, raw).filter { q ->
+            !Regex("_{2,}|＿{2,}").containsMatchIn(q.stem) && !isNoiseStem(q.stem)
+        }
+    }
+
+    /** 页面导航/按钮之类的噪声文本，不能当题干 */
+    private fun isNoiseStem(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 4) return true
+        val noise = listOf(
+            "任务点", "章节测验", "待完成", "由此作答", "章节", "讨论", "提交", "保存",
+            "请输入答案", "展开", "收起", "写笔记", "上一节", "下一节"
+        )
+        return noise.any { t == it || t.startsWith(it) }
     }
 
     /** 选词填空（完型）：一段带编号空的文章 + A)..O) 词库 */
     private fun parseCloze(items: List<TextItem>, raw: String): Question? {
-        if (!isKindEnabled(QuestionKind.CLOZE)) return null
         val hasMarker = items.any {
             it.text.contains("完型") || it.text.contains("完形") ||
                 it.text.contains("Word Bank", ignoreCase = true) ||
@@ -532,7 +598,179 @@ class AutoAnswerService : AccessibilityService() {
         if (Regex("\\s\\d{1,2}\\s").findAll(passage).count() < 2) return null
 
         val options = bank.map { (l, w) -> OptionBox(l, w, 0, 0, Rect()) }
+        clozeAnchorY = items.firstOrNull { it.text == passage }?.bounds?.centerY() ?: -1
         return Question(QuestionKind.CLOZE, stem = passage, options = options, rawText = raw)
+    }
+
+    private fun parseWordBankAnswer(text: String): List<Pair<Int, String>> {
+        if (text.isBlank()) return emptyList()
+        // 按 “1=” “2=” 这类编号切段，段内允许出现逗号/句点（英文句子常带逗号）
+        val matches = Regex("(\\d{1,2})\\s*[=:：]").findAll(text).toList()
+        if (matches.isEmpty()) {
+            // 兜底：AI 若返回 {"1":"...","2":"..."} 形式
+            return try {
+                val obj = org.json.JSONObject(text)
+                obj.keys().asSequence()
+                    .filter { it.toIntOrNull() != null }
+                    .sortedBy { it.toInt() }
+                    .map { it.toInt() to obj.optString(it).trim() }
+                    .filter { it.second.isNotEmpty() }
+                    .toList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val out = mutableListOf<Pair<Int, String>>()
+        matches.forEachIndexed { index, m ->
+            val start = m.range.last + 1
+            val end = if (index + 1 < matches.size) matches[index + 1].range.first else text.length
+            val value = text.substring(start, end)
+                .trim()
+                .trim(',', '，', ';', '；', '。', '"', '\'', '\n', ' ', '\t')
+                .trim()
+            if (value.isNotEmpty()) out.add(m.groupValues[1].toInt() to value)
+        }
+        return out.distinctBy { it.first }
+    }
+
+    private fun makeCopyChip(label: String, copyText: String): Button =
+        Button(this).apply {
+            text = label.replace("\n", " ")
+            textSize = 12f
+            minHeight = 0
+            minWidth = 0
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dpInt(12), 0, dpInt(12), 0)
+            background = pillBackground(insetBg(), 14f)
+            setTextColor(onSurface())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dpInt(32)
+            ).apply { topMargin = dpInt(6) }
+            setOnClickListener { copyClipItem(copyText) }
+        }
+
+    private fun makeWordChip(blank: Int, word: String): Button = makeCopyChip("第${blank}空：$word", word)
+
+    /** 选词填空：说明 + 词库（无字母编号）+ 编号句子；词库可能有剩余 */
+    private fun parseWordBank(items: List<TextItem>, raw: String): Question? {
+
+        val headerRegex = Regex(
+            "fill in the blanks|选词填空|words or phrases from the box|从.{0,10}(方框|框)中",
+            RegexOption.IGNORE_CASE
+        )
+        val headerIdx = items.indexOfFirst { headerRegex.containsMatchIn(it.text) }
+        if (headerIdx < 0) return null
+
+        val sentenceRegex = Regex("^\\s*(\\d{1,2})\\s*[.、．]\\s*\\S")
+        var i = headerIdx + 1
+
+        // 词库：按 2 个以上空格/换行切分
+        val bank = mutableListOf<String>()
+        while (i < items.size) {
+            val text = items[i].text
+            if (sentenceRegex.containsMatchIn(text.trim())) break
+            text.replace('\n', ' ')
+                .split(Regex("\\s{2,}"))
+                .forEach { w ->
+                    val word = w.trim().trim('.', ',', ';', ':', '，', '；')
+                    if (word.length in 2..40 && word.any { it.isLetter() }) bank.add(word)
+                }
+            i++
+            if (bank.size > 80) break
+        }
+        if (bank.size < 3) return null
+
+        // 句子
+        val sentences = mutableListOf<String>()
+        while (i < items.size && sentences.size < 40) {
+            val text = items[i].text.trim()
+            if (sentenceRegex.containsMatchIn(text)) {
+                sentences.add(text)
+                i++
+                continue
+            }
+            if (Regex("^\\[.*]").containsMatchIn(text)) break
+            if (sentences.isNotEmpty()) break
+            i++
+        }
+        if (sentences.size < 2) return null
+
+        wordBankAnchorY = items[headerIdx].bounds.centerY()
+        val options = bank.distinct().mapIndexed { idx, w ->
+            OptionBox(('A' + (idx % 26)).toString(), w, 0, 0, Rect())
+        }
+        return Question(
+            QuestionKind.WORD_BANK,
+            stem = sentences.joinToString("\n"),
+            subQuestion = items[headerIdx].text.trim(),
+            options = options,
+            rawText = raw
+        )
+    }
+
+    /** 句子填空：中文提示 + 英文句子留空 + 可选句型库 */
+    private fun parseSentenceFill(items: List<TextItem>, raw: String): Question? {
+
+        val headerRegex = Regex(
+            "sentence patterns|complete each of the following sentences|句子填空|根据.{0,8}(提示|中文)",
+            RegexOption.IGNORE_CASE
+        )
+        val headerIdx = items.indexOfFirst { headerRegex.containsMatchIn(it.text) }
+        if (headerIdx < 0) return null
+
+        val cjk = Regex("[\\u4e00-\\u9fa5]")
+        val blank = Regex("_{2,}")
+        val numStart = Regex("^\\s*\\d{1,2}\\s*[.、．]\\s*")
+
+        val patterns = mutableListOf<String>()
+        val pairs = mutableListOf<Pair<String, String>>()
+        var pendingChinese = ""
+        var patternsOpen = true
+        var i = headerIdx + 1
+
+        while (i < items.size && pairs.size < 30) {
+            val text = items[i].text
+                .replace("&#10;", " ")
+                .replace("&#9;", " ")
+                .replace("&amp;", "&")
+                .trim()
+            i++
+            if (text.isEmpty()) continue
+            if (text == "下一节" || text == "上一节") break
+            if (blank.containsMatchIn(text)) {
+                var sentence = text.replace(numStart, "").trim()
+                // 同一节点里既有中文提示又有英文句子：剥掉中文部分
+                if (cjk.containsMatchIn(sentence)) {
+                    val cut = sentence.indexOfFirst { it.code < 128 && it.isLetter() }
+                    if (cut > 0) sentence = sentence.substring(cut).trim()
+                }
+                if (sentence.isNotEmpty()) pairs.add(pendingChinese to sentence)
+                pendingChinese = ""
+                patternsOpen = false
+                continue
+            }
+            if (cjk.containsMatchIn(text) && text.length <= 160) {
+                pendingChinese = text.replace(numStart, "").trim()
+                continue
+            }
+            if (patternsOpen && text.length in 2..90) patterns.add(text)
+        }
+        if (pairs.isEmpty()) return null
+
+        sentenceFillAnchorY = items[headerIdx].bounds.centerY()
+        val stem = pairs.mapIndexed { n, p -> "${n + 1}. ${p.first}\n${p.second}" }.joinToString("\n")
+        val options = patterns.distinct().mapIndexed { n, p ->
+            OptionBox(('A' + (n % 26)).toString(), p, 0, 0, Rect())
+        }
+        return Question(
+            QuestionKind.SENTENCE_FILL,
+            stem = stem,
+            subQuestion = items[headerIdx].text.trim(),
+            options = options,
+            rawText = raw
+        )
     }
 
     private fun parseClozeAnswer(text: String): List<Pair<Int, String>> =
@@ -827,6 +1065,16 @@ class AutoAnswerService : AccessibilityService() {
         QuestionKind.ESSAY -> "答案：${a.text.ifBlank { a.label }}（${a.source}）"
         QuestionKind.TRANSLATE -> "译文（${a.source}）"
         QuestionKind.CLOZE -> "答案：${a.text}（${a.source}）"
+        QuestionKind.WORD_BANK -> {
+            val n = parseWordBankAnswer(a.text).size
+            if (n > 0) "答案：共" + n + "空（" + a.source + "）"
+            else "答案：" + a.text.take(40) + "（" + a.source + "）"
+        }
+        QuestionKind.SENTENCE_FILL -> {
+            val n = parseWordBankAnswer(a.text).size
+            if (n > 0) "答案：共" + n + "句（" + a.source + "）"
+            else "答案：" + a.text.take(40) + "（" + a.source + "）"
+        }
         QuestionKind.JUDGE -> "推荐：${judgeText(a.label)}（${a.source}）"
         else -> "推荐：${a.label}（${a.source}）"
     }
@@ -981,6 +1229,8 @@ class AutoAnswerService : AccessibilityService() {
                 subQuestion = "", options = emptyList()
             )
             QuestionKind.CLOZE -> q.copy(kind = QuestionKind.CLOZE, subQuestion = "")
+            QuestionKind.WORD_BANK -> q.copy(kind = QuestionKind.WORD_BANK)
+            QuestionKind.SENTENCE_FILL -> q.copy(kind = QuestionKind.SENTENCE_FILL)
         }
         currentKind = kind
         lastQuestion = newQ
@@ -995,6 +1245,8 @@ class AutoAnswerService : AccessibilityService() {
         QuestionKind.JUDGE -> Prefs.getBool(this, "kind_judge", true)
         QuestionKind.ESSAY -> Prefs.getBool(this, "kind_essay", true)
         QuestionKind.CLOZE -> Prefs.getBool(this, "kind_cloze", true)
+        QuestionKind.WORD_BANK -> Prefs.getBool(this, "kind_wordbank", true)
+        QuestionKind.SENTENCE_FILL -> Prefs.getBool(this, "kind_sentencefill", true)
         QuestionKind.TRANSLATE -> Prefs.getBool(this, "kind_translate", true)
     }
 
@@ -1003,12 +1255,16 @@ class AutoAnswerService : AccessibilityService() {
         val judgeOn = isKindEnabled(QuestionKind.JUDGE)
         val essayOn = isKindEnabled(QuestionKind.ESSAY)
         val clozeOn = isKindEnabled(QuestionKind.CLOZE)
+        val wordBankOn = isKindEnabled(QuestionKind.WORD_BANK)
+        val sentenceFillOn = isKindEnabled(QuestionKind.SENTENCE_FILL)
         val translateOn = isKindEnabled(QuestionKind.TRANSLATE)
 
         btnTypeChoice?.text = if (kind == QuestionKind.CHOICE) "●选择题" else "选择题"
         btnTypeJudge?.text = if (kind == QuestionKind.JUDGE) "●判断题" else "判断题"
         btnTypeEssay?.text = if (kind == QuestionKind.ESSAY) "●大题" else "大题"
         btnTypeCloze?.text = if (kind == QuestionKind.CLOZE) "●完型填空" else "完型填空"
+        btnTypeWordBank?.text = if (kind == QuestionKind.WORD_BANK) "●选词填空" else "选词填空"
+        btnTypeSentenceFill?.text = if (kind == QuestionKind.SENTENCE_FILL) "●句子填空" else "句子填空"
         val panelOpen = clipPanel?.visibility == View.VISIBLE
         btnTypeClipboard?.text = if (panelOpen) "●剪贴板" else "剪贴板"
         btnTypeClipboard?.visibility =
@@ -1019,6 +1275,8 @@ class AutoAnswerService : AccessibilityService() {
         btnTypeJudge?.visibility = if (judgeOn) View.VISIBLE else View.GONE
         btnTypeEssay?.visibility = if (essayOn) View.VISIBLE else View.GONE
         btnTypeCloze?.visibility = if (clozeOn) View.VISIBLE else View.GONE
+        btnTypeWordBank?.visibility = if (wordBankOn) View.VISIBLE else View.GONE
+        btnTypeSentenceFill?.visibility = if (sentenceFillOn) View.VISIBLE else View.GONE
         btnTypeTranslate?.visibility = if (translateOn) View.VISIBLE else View.GONE
 
         val isChoice = kind == QuestionKind.CHOICE && choiceOn
@@ -1060,6 +1318,8 @@ class AutoAnswerService : AccessibilityService() {
         etStem?.hint = when (kind) {
             QuestionKind.TRANSLATE -> "要翻译的文本"
             QuestionKind.CLOZE -> "文章原文"
+            QuestionKind.WORD_BANK -> "选词填空句子（每行一个空）"
+            QuestionKind.SENTENCE_FILL -> "句子填空题目（每行一题）"
             QuestionKind.ESSAY -> "主题干区"
             else -> "题干区"
         }
@@ -1105,12 +1365,12 @@ class AutoAnswerService : AccessibilityService() {
         }
         val label = TextView(this).apply {
             this.text = ('A' + container.childCount).toString() + ". "
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(onSurface())
             textSize = 12f
         }
         val et = EditText(this).apply {
             setText(text)
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(onSurface())
             textSize = 12f
             isSingleLine = true
             isFocusable = true
@@ -1163,8 +1423,8 @@ class AutoAnswerService : AccessibilityService() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dpInt(12), 0, dpInt(12), 0)
-            background = pillBackground(0x1FFFFFFF, 14f)
-            setTextColor(0xFFF2F5EF.toInt())
+            background = pillBackground(insetBg(), 14f)
+            setTextColor(onSurface())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dpInt(32)
             ).apply { topMargin = dpInt(6) }
@@ -1178,7 +1438,7 @@ class AutoAnswerService : AccessibilityService() {
         if (items.isEmpty()) {
             container.addView(TextView(this).apply {
                 text = "暂无内容：复制任意文字后会自动存入"
-                setTextColor(0xFFAFB4A9.toInt())
+                setTextColor(onSurfaceVariant())
                 textSize = 10f
             })
             return
@@ -1249,7 +1509,7 @@ class AutoAnswerService : AccessibilityService() {
                     OptionBox("A", "是", 0, 0, Rect(), old.getOrNull(0)?.node),
                     OptionBox("B", "否", 0, 0, Rect(), old.getOrNull(1)?.node)
                 )
-                QuestionKind.CLOZE -> old
+                QuestionKind.CLOZE, QuestionKind.WORD_BANK, QuestionKind.SENTENCE_FILL -> old
                 QuestionKind.ESSAY, QuestionKind.TRANSLATE -> emptyList()
             }
             val newQ = Question(currentKind, stem, sub, options, lastQuestion?.rawText ?: "")
@@ -1274,6 +1534,76 @@ class AutoAnswerService : AccessibilityService() {
         updateOverlay("已取消编辑", lastQuestion, null)
     }
 
+    /** 内容区上限：窗口高度 - 标题栏/工具栏/单选行/题型行 的固定占用 */
+    private fun applyContentMaxHeight() {
+        val sc = overlayView?.findViewById<MaxHeightScrollView>(R.id.content_scroll) ?: return
+        val h = overlayLp?.height ?: panelHeightPx
+        if (h <= 0) return
+        val reserved = dpInt(185)
+        sc.maxHeight = (h - reserved).coerceAtLeast(dpInt(96))
+        sc.requestLayout()
+    }
+
+    private fun showEditBar() {
+        if (editBarView != null) return
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dpInt(8), dpInt(4), dpInt(8), dpInt(8))
+            background = getDrawable(R.drawable.bg_overlay_panel)
+            addView(
+                Button(this@AutoAnswerService).apply {
+                    text = "取消"
+                    textSize = 12f
+                    minHeight = 0
+                    minWidth = 0
+                    background = pillBackground(insetBg(), 12f)
+                    setTextColor(onSurface())
+                    setOnClickListener { cancelEdit() }
+                    layoutParams = LinearLayout.LayoutParams(0, dpInt(40), 1f)
+                }
+            )
+            addView(
+                Button(this@AutoAnswerService).apply {
+                    text = "确认并解题"
+                    textSize = 12f
+                    minHeight = 0
+                    minWidth = 0
+                    background = pillBackground(0xFF2E7D32.toInt(), 12f)
+                    setTextColor(0xFFFFFFFF.toInt())
+                    setOnClickListener { confirmEdit() }
+                    layoutParams = LinearLayout.LayoutParams(0, dpInt(40), 1f).apply { marginStart = dpInt(8) }
+                }
+            )
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP
+            y = (overlayLp?.height ?: panelHeightPx) + dpInt(2)
+        }
+        try {
+            wm.addView(bar, lp)
+            editBarView = bar
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideEditBar() {
+        editBarView?.let {
+            try {
+                (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        editBarView = null
+    }
+
     private fun setEditUi(visible: Boolean) {
         editArea?.visibility = if (visible) View.VISIBLE else View.GONE
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -1281,6 +1611,9 @@ class AutoAnswerService : AccessibilityService() {
         if (visible) {
             lp.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            // 编辑态临时加高到半屏，保证底栏与输入框都放得下
+            lp.height = if (panelHeightPx > 0) panelHeightPx * 3 / 2
+            else WindowManager.LayoutParams.WRAP_CONTENT
             overlayView?.let { wm.updateViewLayout(it, lp) }
             etStem?.requestFocus()
             etStem?.postDelayed({
@@ -1289,13 +1622,22 @@ class AutoAnswerService : AccessibilityService() {
                     imm.showSoftInput(etStem, InputMethodManager.SHOW_IMPLICIT)
                 }
             }, 250)
+            // 等窗口尺寸更新后再贴到面板下方，并按新高度重算内容区
+            overlayView?.post {
+                applyContentMaxHeight()
+                showEditBar()
+            }
         } else {
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(etStem?.windowToken, 0)
             etStem?.clearFocus()
+            lp.height = if (panelHeightPx > 0) panelHeightPx
+            else WindowManager.LayoutParams.WRAP_CONTENT
             lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             overlayView?.let { wm.updateViewLayout(it, lp) }
+            overlayView?.post { applyContentMaxHeight() }
+            hideEditBar()
         }
     }
 
@@ -1304,9 +1646,12 @@ class AutoAnswerService : AccessibilityService() {
     private fun showOverlay() {
         if (overlayView != null) return
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        // 弹窗整体高度限制在屏幕 1/3 以内（含标题栏、工具栏、题型栏与内容区）
+        val panelHeight = (resources.displayMetrics.heightPixels / 3).coerceAtLeast(dpInt(240))
+        panelHeightPx = panelHeight
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            panelHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -1323,11 +1668,14 @@ class AutoAnswerService : AccessibilityService() {
         btnTypeEssay = view.findViewById(R.id.btn_type_essay)
         btnTypeTranslate = view.findViewById(R.id.btn_type_translate)
         btnTypeCloze = view.findViewById(R.id.btn_type_cloze)
+        btnTypeWordBank = view.findViewById(R.id.btn_type_wordbank)
+        btnTypeSentenceFill = view.findViewById(R.id.btn_type_sentencefill)
         btnTypeClipboard = view.findViewById(R.id.btn_type_clipboard)
         choiceModeRow = view.findViewById(R.id.choice_mode_row)
         btnChoiceSingle = view.findViewById(R.id.btn_choice_single)
         btnChoiceMulti = view.findViewById(R.id.btn_choice_multi)
         editArea = view.findViewById(R.id.edit_area)
+        editFooter = view.findViewById(R.id.edit_footer)
         etStem = view.findViewById(R.id.et_stem)
         etSub = view.findViewById(R.id.et_sub)
         tvJudgeOptions = view.findViewById(R.id.tv_judge_options)
@@ -1337,8 +1685,14 @@ class AutoAnswerService : AccessibilityService() {
         etOptionCount = view.findViewById(R.id.et_option_count)
         clipPanel = view.findViewById(R.id.clip_panel)
         clipList = view.findViewById(R.id.clip_list)
-        view.findViewById<MaxHeightScrollView>(R.id.content_scroll)?.maxHeight =
-            resources.displayMetrics.heightPixels / 3
+        // 内容区高度 = 窗口高度 - 其余控件实际高度（启动后实测一次，编辑/面板切换时再算）
+        // 内容区：wrap_content + 明确上限，超出在内部滚动（权重在 overlay 窗口里拿不到高度）
+        view.findViewById<MaxHeightScrollView>(R.id.content_scroll)?.let { sc ->
+            sc.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
 
         // “框题”按钮在本版本不需要，隐藏
         view.findViewById<Button>(R.id.btn_region)?.visibility = View.GONE
@@ -1382,6 +1736,8 @@ class AutoAnswerService : AccessibilityService() {
         btnTypeEssay?.setOnClickListener { onTypeButton(QuestionKind.ESSAY) }
         btnTypeTranslate?.setOnClickListener { onTypeButton(QuestionKind.TRANSLATE) }
         btnTypeCloze?.setOnClickListener { onTypeButton(QuestionKind.CLOZE) }
+        btnTypeWordBank?.setOnClickListener { onTypeButton(QuestionKind.WORD_BANK) }
+        btnTypeSentenceFill?.setOnClickListener { onTypeButton(QuestionKind.SENTENCE_FILL) }
         renderTypeButtons(currentKind)
         view.findViewById<Button>(R.id.btn_resolve).setOnClickListener { resolveCurrent() }
         btnChoiceSingle?.setOnClickListener { setMultiChoice(false) }
@@ -1397,12 +1753,22 @@ class AutoAnswerService : AccessibilityService() {
         }
 
         overlayLp = lp
-        wm.addView(view, lp)
-        overlayView = view
+        val wrap = FrameLayout(this)
+        wrap.addView(
+            view,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        wm.addView(wrap, lp)
+        overlayView = wrap
         renderTypeButtons(currentKind)
+        overlayView?.post { applyContentMaxHeight() }
     }
 
     private fun removeOverlay() {
+        hideEditBar()
         overlayView?.let {
             try {
                 (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)
@@ -1431,6 +1797,7 @@ class AutoAnswerService : AccessibilityService() {
     }
 
     private fun updateOverlay(status: String, question: Question?, answer: Answer?) {
+        lastAnswer = answer
         // 翻译模式只更新状态时 question 为 null，不能据此判定“已经离开翻译”：
         // 否则每条进度/提示都会把 translateActive 打成 false 并清空缓存，
         // 译文回来时被丢弃（表现为点了“识别”什么都不出）。
@@ -1477,6 +1844,28 @@ class AutoAnswerService : AccessibilityService() {
                         }
                     }
                 }
+                QuestionKind.WORD_BANK -> {
+                    val pairs = parseWordBankAnswer(answer?.text ?: "")
+                    if (pairs.isEmpty()) {
+                        tvQuestion?.text = "词库：" + question.options.joinToString("  ") { it.text }
+                    } else {
+                        tvQuestion?.text = "共" + pairs.size + "空 · 点条目复制，答案如下"
+                        for ((blank, word) in pairs) {
+                            container.addView(makeWordChip(blank, word))
+                        }
+                    }
+                }
+                QuestionKind.SENTENCE_FILL -> {
+                    val pairs = parseWordBankAnswer(answer?.text ?: "")
+                    if (pairs.isEmpty()) {
+                        tvQuestion?.text = question.stem.take(300)
+                    } else {
+                        tvQuestion?.text = "共" + pairs.size + "句 · 点条目复制整句"
+                        for ((n, sentence) in pairs) {
+                            container.addView(makeCopyChip("第${n}句：$sentence", sentence))
+                        }
+                    }
+                }
                 QuestionKind.ESSAY, QuestionKind.TRANSLATE -> Unit
             }
         }
@@ -1489,13 +1878,26 @@ class AutoAnswerService : AccessibilityService() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    private fun isNightMode(): Boolean =
+        (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    /** 面板上的主文字色（跟随明暗主题） */
+    private fun onSurface(): Int = getColor(R.color.md_on_surface)
+
+    /** 面板上的次要文字色 */
+    private fun onSurfaceVariant(): Int = getColor(R.color.md_on_surface_variant)
+
+    /** 未高亮胶囊/芯片的底衬：深色白 12%，浅色黑 12% */
+    private fun insetBg(): Int = if (isNightMode()) 0x1FFFFFFF else 0x14000000
+
     private fun pillBackground(color: Int, radiusDp: Float = 12f): Drawable {
         val solid = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusDp * resources.displayMetrics.density
             setColor(color)
         }
-        return RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), solid, null)
+        return RippleDrawable(ColorStateList.valueOf(if (isNightMode()) 0x33FFFFFF else 0x22000000), solid, null)
     }
 
     private fun makeOptionButton(text: String, label: String, highlightColor: Int? = null): Button {
@@ -1508,8 +1910,8 @@ class AutoAnswerService : AccessibilityService() {
                 setTextColor(0xFFFFFFFF.toInt())
                 pillBackground(highlightColor)
             } else {
-                setTextColor(0xFFF2F5EF.toInt())
-                pillBackground(0x1FFFFFFF)
+                setTextColor(onSurface())
+                pillBackground(insetBg())
             }
             setOnClickListener { choose(label) }
         }
@@ -1885,27 +2287,41 @@ class AutoAnswerService : AccessibilityService() {
         var startY = 0
         var touchX = 0f
         var touchY = 0f
+        var moved = false
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+
         ball.setOnTouchListener { _, e ->
-            when (e.action) {
+            when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     val l = ballLp ?: return@setOnTouchListener false
                     startX = l.x
                     startY = l.y
                     touchX = e.rawX
                     touchY = e.rawY
-                    false
+                    moved = false
+                    true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
                     val l = ballLp ?: return@setOnTouchListener false
-                    l.x = (startX + (e.rawX - touchX).toInt()).coerceIn(0, dm.widthPixels - size)
-                    l.y = (startY + (e.rawY - touchY).toInt()).coerceIn(0, dm.heightPixels - size)
-                    ballView?.let { wm.updateViewLayout(it, l) }
+                    val dx = e.rawX - touchX
+                    val dy = e.rawY - touchY
+                    if (!moved && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved = true
+                    if (moved) {
+                        l.x = (startX + dx.toInt()).coerceIn(0, dm.widthPixels - size)
+                        l.y = (startY + dy.toInt()).coerceIn(0, dm.heightPixels - size)
+                        ballView?.let { wm.updateViewLayout(it, l) }
+                    }
                     true
                 }
+                android.view.MotionEvent.ACTION_UP -> {
+                    // 只有没拖动过才算点击，避免拖完松手误展开
+                    if (!moved) expandFromBall()
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
-        ball.setOnClickListener { expandFromBall() }
     }
 
     private fun removeBall() {

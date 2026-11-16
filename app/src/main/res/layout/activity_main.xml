@@ -214,6 +214,35 @@
                     android:visibility="gone" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switch_kind_wordbank"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="选词填空"
+                    android:textColor="@color/md_on_surface"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switch_wordbank_unique"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="18dp"
+                    android:minHeight="44dp"
+                    android:text="选项唯一（每个词只用一次，词可以有剩余）"
+                    android:textColor="@color/md_on_surface_variant"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switch_kind_sentencefill"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="句子填空（中文提示 + 英文留空）"
+                    android:textColor="@color/md_on_surface"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
                     android:id="@+id/switch_kind_translate"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
